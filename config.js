@@ -24,6 +24,9 @@
 //---LINKS DE DEMONSTRAÇÃO ABAIXO: TROQUE PELO SEUS LINKS
 
 // URL of the spreadsheet with menu items (tab: Items)
+// Opcional: se usar Apps Script como backend, defina abaixo a URL publicada (web app) para endpoints JSON
+// Ex.: const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbx.../exec';
+const APPS_SCRIPT_URL = '';
 const MENU_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRv5ZGHPgiuFO-buPBRZPisjccs58BOA1QgX5X8F6tEinI_-d2l5TPPhWwFXWBtx97w9b7-vtBzzKke/pub?gid=0&single=true&output=csv';
 
 // URL of the spreadsheet with menu categories (tab: Categories)
