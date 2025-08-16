@@ -3154,7 +3154,7 @@
                 updateOperatingHours();
                 
                 // Set up periodic updates for operating hours (every minute)
-                setInterval(updateOperatingHours, 60000);
+                try { updateOperatingHours(); } catch (e) { /* noop */ }
 
                 // Mark data as loaded
                 isDataLoaded = true;
@@ -6724,35 +6724,33 @@
         function checkIfOpenAtTime(dayOfWeek, timeInMinutes) {
             return new Promise(async (resolve) => {
                 try {
-                    const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, CSV_CACHE_TTL_MS);
-                    const lines = csvText.trim().split('\n');
-                    
-                    // Procurar pelo dia da semana (começando da linha 1, pois linha 0 é cabeçalho)
-                    for (let i = 1; i < lines.length; i++) {
-                        const line = lines[i];
-                        if (!line || line.trim() === '') continue;
-                        
-                        const values = line.split(',').map(v => v.trim());
+                    const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, 60 * 1000, { forceRefresh: true });
+                    const lines = csvText.trim().split('\n').filter(l => l && l.trim() !== '');
+                    const { dataStartIndex } = (function(){
+                        let headerLineIndex = -1;
+                        for (let i = 0; i < lines.length; i++) {
+                            const cell = (lines[i].split(',')[0] || '').trim().toLowerCase();
+                            if (cell && (cell.includes('dia') || cell.includes('day'))) { headerLineIndex = i; break; }
+                        }
+                        return { dataStartIndex: headerLineIndex >= 0 ? headerLineIndex + 1 : 1 };
+                    })();
+
+                    for (let i = dataStartIndex; i < lines.length; i++) {
+                        const values = lines[i].split(',').map(v => (v || '').trim());
                         const csvDayName = values[0];
-                        
-                        if (csvDayName && csvDayName.toLowerCase() === dayOfWeek.toLowerCase()) {
-                            // Verificar períodos do dia (começando do índice 1)
+                        if (!csvDayName) continue;
+                        const eq = (a,b)=>{
+                            const n = (s)=> (s||'').toString().trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'').replace(/-feira/g,'');
+                            return n(a)===n(b);
+                        };
+                        if (eq(csvDayName, dayOfWeek)) {
                             for (let j = 1; j < values.length; j++) {
-                                const periodString = values[j];
-                                
-                                if (periodString && periodString.trim() !== '' && periodString.includes(' - ')) {
-                                    const [startTime, endTime] = periodString.split(' - ').map(t => t.trim());
-                                    
-                                    if (startTime && endTime) {
-                                        const startMinutes = timeStringToMinutes(startTime);
-                                        const endMinutes = timeStringToMinutes(endTime);
-                                        
-                                        if (timeInMinutes >= startMinutes && timeInMinutes <= endMinutes) {
-                                            debugLog(`✅ ABERTO: ${dayOfWeek} ${Math.floor(timeInMinutes/60)}:${(timeInMinutes%60).toString().padStart(2,'0')} está no período ${startTime}-${endTime}`);
-                                            resolve(true);
-                                            return;
-                                        }
-                                    }
+                                const range = extractStartEndMinutes(values[j]);
+                                if (!range) continue;
+                                if (timeInMinutes >= range.start && timeInMinutes <= range.end) {
+                                    debugLog(`✅ ABERTO: ${dayOfWeek} ${Math.floor(timeInMinutes/60)}:${(timeInMinutes%60).toString().padStart(2,'0')} no período ${values[j]}`);
+                                    resolve(true);
+                                    return;
                                 }
                             }
                             break;
@@ -6781,8 +6779,16 @@
          */
         async function getNextOpenTime() {
             try {
-                const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, CSV_CACHE_TTL_MS);
-                const lines = csvText.trim().split('\n');
+                const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, 60 * 1000, { forceRefresh: true });
+                const lines = csvText.trim().split('\n').filter(l => l && l.trim() !== '');
+                const { dataStartIndex } = (function(){
+                    let headerLineIndex = -1;
+                    for (let i = 0; i < lines.length; i++) {
+                        const cell = (lines[i].split(',')[0] || '').trim().toLowerCase();
+                        if (cell && (cell.includes('dia') || cell.includes('day'))) { headerLineIndex = i; break; }
+                    }
+                    return { dataStartIndex: headerLineIndex >= 0 ? headerLineIndex + 1 : 1 };
+                })();
                 const currentTime = getCurrentDateInTimezone();
                 const currentDay = currentTime.getDay();
                 
@@ -6791,17 +6797,23 @@
                     const checkDay = (currentDay + dayOffset) % 7;
                     const dayName = getDayOfWeekInPortuguese(checkDay);
                     
-                    for (let i = 2; i < lines.length; i++) {
-                        const values = lines[i].split(',');
-                        const csvDayName = values[0]?.trim();
+                    for (let i = dataStartIndex; i < lines.length; i++) {
+                        const values = lines[i].split(',').map(v => (v || '').trim());
+                        const csvDayName = values[0];
                         
-                        if (csvDayName && csvDayName.toLowerCase() === dayName.toLowerCase()) {
-                            // Pegar primeiro horário do dia
-                            const firstStartTime = values[1]?.trim();
-                            if (firstStartTime && firstStartTime !== '') {
+                        const eq = (a,b)=>{
+                            const n = (s)=> (s||'').toString().trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'').replace(/-feira/g,'');
+                            return n(a)===n(b);
+                        };
+                        if (csvDayName && eq(csvDayName, dayName)) {
+                            // Pegar primeiro período válido do dia
+                            for (let j = 1; j < values.length; j++) {
+                                const range = extractStartEndMinutes(values[j]);
+                                if (!range) continue;
                                 const dayLabel = dayOffset === 0 ? 'Hoje' : 
                                                dayOffset === 1 ? 'Amanhã' : dayName.charAt(0).toUpperCase() + dayName.slice(1);
-                                return `${dayLabel} às ${firstStartTime}`;
+                                const startToken = normalizePeriodString(values[j]).split('-')[0];
+                                return `${dayLabel} às ${startToken}`;
                             }
                             break;
                         }
@@ -11430,20 +11442,60 @@
         });
 
         // Operating Hours Functions
+        // Helpers de horários
+        function normalizeStringNoDiacritics(s) {
+            return (s || '').toString().trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
+        }
+        function normalizeDayName(name) {
+            let s = normalizeStringNoDiacritics(name);
+            s = s.replace(/-feira/g, '');
+            s = s.replace(/\s+/g, '');
+            return s;
+        }
+        function areDayNamesEquivalent(a, b) {
+            return normalizeDayName(a) === normalizeDayName(b);
+        }
+        function normalizePeriodString(str) {
+            if (!str) return '';
+            let s = str.toString().trim();
+            if (!s) return '';
+            const lower = s.toLowerCase();
+            if (lower.includes('fechado') || lower === '-') return '';
+            s = s.replace(/[–—]/g, '-');
+            s = s.replace(/\s*-\s*/g, ' - ');
+            return s;
+        }
+        function isNowWithinAnyPeriod(nowMinutes, periods) {
+            for (const raw of periods) {
+                const p = normalizePeriodString(raw);
+                if (!p || !p.includes(' - ')) continue;
+                const [a, b] = p.split(' - ').map(v => v.trim());
+                if (!a || !b) continue;
+                const start = timeToMinutes(a);
+                let end = timeToMinutes(b);
+                if (end === 0) end = 24 * 60;
+                if (nowMinutes >= start && nowMinutes < end) return true;
+            }
+            return false;
+        }
         function updateOpenStatusFromCSV(isOpen) {
-            const statusText = document.getElementById('status-text');
-            const statusDot = document.getElementById('status-dot');
-            if (!statusText || !statusDot) return;
-            statusText.textContent = isOpen ? 'Aberto' : 'Fechado';
-            statusText.className = 'font-medium';
-            statusText.style.color = isOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
-            statusDot.className = 'w-2 h-2 rounded-full';
-            statusDot.style.backgroundColor = isOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
+            const statusTexts = document.querySelectorAll('[id="status-text"]');
+            const statusDots = document.querySelectorAll('[id="status-dot"]');
+            if (!statusTexts.length || !statusDots.length) return;
+            statusTexts.forEach((statusText) => {
+                statusText.textContent = isOpen ? 'Aberto' : 'Fechado';
+                statusText.className = 'font-medium';
+                statusText.style.color = isOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
+            });
+            statusDots.forEach((statusDot) => {
+                statusDot.className = 'w-2 h-2 rounded-full';
+                statusDot.style.backgroundColor = isOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
+            });
         }
         async function updateOperatingHours() {
             try {
-                // Fetch CSV data via cache for stability
-                const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, CSV_CACHE_TTL_MS);
+                // Fetch CSV data with forced refresh for real-time updates
+                const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, 60 * 1000, { forceRefresh: true });
                 
                 // Parse CSV manually
                 const lines = csvText.trim().split('\n');
@@ -11463,16 +11515,25 @@
                 debugLog('- Dia da semana:', dayOfWeek);
                 debugLog('- Horário em minutos:', currentTime);
                 
-                // Find today's schedule from CSV data
+                // Find today's schedule from CSV data (robust header detection)
                 let todaySchedule = null;
                 debugLog('- Procurando cronograma para:', dayOfWeek);
+
+                // Detect header and first data line dynamically
+                let headerLineIndex = -1;
+                for (let i = 0; i < lines.length; i++) {
+                    const cell = (lines[i].split(',')[0] || '').trim().toLowerCase();
+                    if (cell && (cell.includes('dia') || cell.includes('day'))) { headerLineIndex = i; break; }
+                }
+                const dataStartIndex = headerLineIndex >= 0 ? headerLineIndex + 1 : 1;
                 
-                for (let i = 1; i < lines.length; i++) { // Mudança: começar da linha 1
+                for (let i = dataStartIndex; i < lines.length; i++) {
                     const values = lines[i].split(',');
                     const dayName = values[0];
                     debugLog(`  - Linha ${i}: ${dayName} (comparando com ${dayOfWeek})`);
                     
-                    if (dayName && dayName.toLowerCase().trim() === dayOfWeek.toLowerCase()) {
+                    const normalize = (s)=> (s||'').toString().trim().toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'').replace(/-feira/g,'');
+                    if (dayName && normalize(dayName) === normalize(dayOfWeek)) {
                         todaySchedule = {
                             day: dayName,
                             period1: values[1],
@@ -11490,37 +11551,82 @@
                 }
                 
                 debugLog('🔍 Verificando se está aberto...');
-                const isOpen = checkIfOpenFromPeriods(todaySchedule, currentTime);
-                const nextCloseTime = getNextCloseTimeFromPeriods(todaySchedule, currentTime);
+                // Build dynamic periods array from all columns after the first
+                const periods = [];
+                for (let i = 1; i < Object.keys(todaySchedule).length; i++) {
+                    const val = todaySchedule[`period${i}`];
+                    if (val && val.trim()) periods.push(val);
+                }
+                const isOpen = (function(){
+                    const p = periods.map(v => v.replace(/\s*–\s*|\s*—\s*/g,'-'));
+                    const parts = p.map(x=>x && x.split ? x.split('-') : null).filter(Boolean);
+                    for (const t of parts) {
+                        if (t.length === 2) {
+                            const s = timeToMinutes(t[0].trim());
+                            let e = timeToMinutes(t[1].trim());
+                            if (e === 0) e = 24*60;
+                            if (currentTime >= s && currentTime < e) return true;
+                        }
+                    }
+                    return false;
+                })();
+                const nextCloseTime = (function(){
+                    const p = periods.map(v => v.replace(/\s*–\s*|\s*—\s*/g,'-'));
+                    const parts = p.map(x=>x && x.split ? x.split('-') : null).filter(Boolean);
+                    for (const t of parts) {
+                        if (t.length === 2) {
+                            const s = timeToMinutes(t[0].trim());
+                            let e = timeToMinutes(t[1].trim());
+                            if (e === 0) return '00h';
+                            if (currentTime >= s && currentTime < e) {
+                                const hh = Math.floor(e/60), mm = e%60;
+                                return mm===0? `${hh}h` : `${hh}h${mm.toString().padStart(2,'0')}`;
+                            }
+                        }
+                    }
+                    return null;
+                })();
                 
                 debugLog('- Status:', isOpen ? 'ABERTO' : 'FECHADO');
                 debugLog('- Próximo fechamento:', nextCloseTime || 'N/A');
                 
                 // Atualizar indicador de status com base no horário atual e planilha de horários
-                const statusText = document.getElementById('status-text');
-                const hoursText = document.getElementById('hours-text');
-                const statusDot = document.getElementById('status-dot');
-                
-                if (statusText && hoursText && statusDot) {
-                    statusText.textContent = isOpen ? 'Aberto' : 'Fechado';
-                    statusText.className = 'font-medium';
-                    statusText.style.color = isOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
-                    
-                    statusDot.className = 'w-2 h-2 rounded-full';
-                    statusDot.style.backgroundColor = isOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
-                    
-                    if (isOpen && nextCloseTime) {
-                        hoursText.textContent = `até ${nextCloseTime}`;
-                    } else if (!isOpen) {
-                        const nextOpenTime = getNextOpenTimeFromPeriods(todaySchedule, currentTime);
-                        if (nextOpenTime) {
-                            hoursText.textContent = `Abre às ${nextOpenTime}`;
+                const statusTexts = document.querySelectorAll('[id="status-text"]');
+                const hoursTexts = document.querySelectorAll('[id="hours-text"]');
+                const statusDots = document.querySelectorAll('[id="status-dot"]');
+                if (statusTexts.length && hoursTexts.length && statusDots.length) {
+                    statusTexts.forEach((statusText) => {
+                        statusText.textContent = isOpen ? 'Aberto' : 'Fechado';
+                        statusText.className = 'font-medium';
+                        statusText.style.color = isOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
+                    });
+                    statusDots.forEach((dot) => {
+                        dot.className = 'w-2 h-2 rounded-full';
+                        dot.style.backgroundColor = isOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
+                    });
+                    hoursTexts.forEach((hoursText) => {
+                        if (isOpen && nextCloseTime) {
+                            hoursText.textContent = `até ${nextCloseTime}`;
+                        } else if (!isOpen) {
+                            const nextOpenTimeVal = (function(){
+                                const p = periods.map(v => v.replace(/\s*–\s*|\s*—\s*/g,'-'));
+                                const parts = p.map(x=>x && x.split ? x.split('-') : null).filter(Boolean);
+                                for (const t of parts) {
+                                    if (t.length === 2) {
+                                        const s = timeToMinutes(t[0].trim());
+                                        if (currentTime < s) {
+                                            const hh = Math.floor(s/60), mm = s%60;
+                                            return mm===0? `${hh}h` : `${hh}h${mm.toString().padStart(2,'0')}`;
+                                        }
+                                    }
+                                }
+                                return null;
+                            })();
+                            hoursText.textContent = nextOpenTimeVal ? `Abre às ${nextOpenTimeVal}` : 'Hoje';
                         } else {
-                            hoursText.textContent = 'Hoje';
+                            hoursText.textContent = dayOfWeek;
                         }
-                    } else {
-                        hoursText.textContent = dayOfWeek;
-                    }
+                    });
                 }
                 
             } catch (error) {
@@ -11551,7 +11657,12 @@
 
         function timeToMinutes(timeStr) {
             if (!timeStr) return 0;
-            const [hours, minutes] = timeStr.split(':').map(Number);
+            const s = timeStr.toString().trim().toLowerCase();
+            // aceitar formatos como 8h, 8h30, 08:00
+            const match = s.match(/(\d{1,2})(?:[:h](\d{2}))?/i);
+            if (!match) return 0;
+            const hours = parseInt(match[1], 10);
+            const minutes = match[2] ? parseInt(match[2], 10) : 0;
             return hours * 60 + minutes;
         }
 
@@ -11757,13 +11868,13 @@
             document.body.style.overflow = 'hidden';
             
             try {
-                // Fetch CSV data via cache
-                const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, CSV_CACHE_TTL_MS);
+                // Fetch CSV data with forced refresh
+                const csvText = await loadCSVTextWithCache(HOURS_CSV_URL, 60 * 1000, { forceRefresh: true });
                 
                 debugLog('CSV loaded successfully:', csvText.substring(0, 200));
                 
                 // Parse CSV manually
-                const lines = csvText.trim().split('\n');
+                const lines = csvText.trim().split('\n').filter(l => l && l.trim() !== '');
                 
                 debugLog('📊 Total de linhas no CSV:', lines.length);
                 debugLog('📊 Primeiras 3 linhas:', lines.slice(0, 3));
@@ -11779,27 +11890,16 @@
                 
                 debugLog('🌍 Timezone detectado:', timezone);
                 
-                // Identificar linha de cabeçalho
-                let headerLineIndex = 1;
-                let dataStartIndex = 2;
-                
-                // Verificar se a linha 1 contém cabeçalhos ou dados
-                if (lines[1]) {
-                    const firstLineValues = lines[1].split(',');
-                    const firstValue = firstLineValues[0]?.trim().toLowerCase();
-                    
-                    // Se a primeira coluna contém "dia" ou "day" ou "período", é cabeçalho
-                    if (firstValue && (firstValue.includes('dia') || firstValue.includes('day') || firstValue.includes('período'))) {
-                        headerLineIndex = 1;
-                        dataStartIndex = 2;
-                        debugLog('📋 Cabeçalhos encontrados na linha 1');
-                    } else {
-                        // Se não, os dados começam na linha 1
-                        headerLineIndex = -1; // Sem cabeçalho
-                        dataStartIndex = 1;
-                        debugLog('📋 Dados começam na linha 1 (sem cabeçalho)');
+                // Identificar linha de cabeçalho (robusto)
+                let headerLineIndex = -1;
+                for (let i = 0; i < lines.length; i++) {
+                    const firstValue = (lines[i].split(',')[0] || '').trim().toLowerCase();
+                    if (firstValue && (firstValue.includes('dia') || firstValue.includes('day'))) {
+                        headerLineIndex = i;
+                        break;
                     }
                 }
+                const dataStartIndex = headerLineIndex >= 0 ? headerLineIndex + 1 : 1;
                 const headers = headerLineIndex >= 0 ? lines[headerLineIndex].split(',') : [];
                 debugLog('📋 Cabeçalhos:', headers);
                 let html = '';
@@ -11807,81 +11907,66 @@
                 // Process each day (starting from dataStartIndex)
                 debugLog('🔄 Processando dias a partir da linha:', dataStartIndex);
                 for (let i = dataStartIndex; i < lines.length; i++) {
-                    const values = lines[i].split(',');
-                    const dayName = values[0]?.trim();
+                    const values = lines[i].split(',').map(v => (v || '').trim());
+                    const dayName = values[0];
                     
                     debugLog(`📅 Linha ${i}: ${dayName} - Valores:`, values);
                     
-                    if (!dayName || dayName === '') {
+                    if (!dayName) {
                         debugLog(`⚠️ Pulando linha ${i}: nome do dia vazio`);
                         continue;
                     }
                     
                     // Verificar se não é uma linha de cabeçalho perdida
                     const dayNameLower = dayName.toLowerCase();
-                    if (dayNameLower.includes('dia') || dayNameLower.includes('day') || dayNameLower.includes('período')) {
+                    if (dayNameLower.includes('dia') || dayNameLower.includes('day')) {
                         debugLog(`⚠️ Pulando linha ${i}: parece ser cabeçalho - ${dayName}`);
                         continue;
                     }
                     
-                    html += `
+                    const tzNow = getCurrentDateInTimezone();
+                    const isToday = areDayNamesEquivalent(dayName, getDayOfWeekInPortuguese(tzNow.getDay()));
+                    
+                    // Coletar todos os períodos (1..n)
+                    const periods = [];
+                    for (let j = 1; j < values.length; j++) {
+                        const p = normalizePeriodString(values[j]);
+                        if (p) periods.push(p.replace(/-/g, ' - '));
+                    }
+                    
+                    const hasAnyPeriod = periods.length > 0;
+                    
+                    // Status apenas para hoje
+                    let statusColor = 'var(--cor-texto-secundario)';
+                    if (isToday) {
+                        const nowMinutes = tzNow.getHours() * 60 + tzNow.getMinutes();
+                        statusColor = isNowWithinAnyPeriod(nowMinutes, periods) ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
+                    }
+                    
+                    let itemHtml = '';
+                    if (hasAnyPeriod) {
+                        itemHtml = `<div class="flex justify-between items-center">
+                            <span>${periods.join(' • ')}</span>
+                            ${isToday ? `<span class="w-2 h-2 rounded-full ml-2" style="background-color: ${statusColor}"></span>` : ''}
+                        </div>`;
+                    } else {
+                        itemHtml = `<div class="flex justify-between items-center">
+                            <span style="color: var(--cor-texto-secundario)">Fechado</span>
+                            ${isToday ? '<span class="w-2 h-2 rounded-full ml-2" style="background-color: var(--cor-erro)"></span>' : ''}
+                        </div>`;
+                    }
+                    
+                    const block = `
                         <div class="border-b pb-1 last:border-b-0" style="border-color: var(--cor-borda)">
                             <h3 class="font-medium mb-0.5 capitalize text-sm" style="color: var(--cor-texto)">${dayName}</h3>
                             <div class="space-y-0 text-xs" style="color: var(--cor-texto)">
-                    `;
-                    
-                    let hasAnyPeriod = false;
-                    
-                    // Get current day for status indicator using timezone
-                     const today = new Date();
-                     const timezoneToday = new Date(today.toLocaleString("en-US", {timeZone: timezone}));
-                     const currentDayIndex = timezoneToday.getDay(); // 0 = Sunday, 1 = Monday, etc.
-                     const dayNames = ['Domingo', 'Segunda-Feira', 'Terça-Feira', 'Quarta-Feira', 'Quinta-Feira', 'Sexta-Feira', 'Sábado'];
-                     const isToday = dayNames[currentDayIndex].toLowerCase() === dayName.toLowerCase();
-                     
-                     // Check each period (columns 1, 2, 3 for Período 1, 2, 3)
-                     const periods = [];
-                     for (let j = 1; j <= 3; j++) {
-                         const periodTime = values[j];
-                         if (periodTime && periodTime.trim() !== '') {
-                             periods.push(periodTime.trim());
-                         }
-                     }
-                     
-                     if (periods.length > 0) {
-                         hasAnyPeriod = true;
-                         const periodsText = periods.join(' • ');
-                         
-                         // For today, check if currently open using the same logic as updateOperatingHours
-                         let statusColor = 'var(--cor-sucesso)';
-                         if (isToday) {
-                             const currentTime = timezoneToday.getHours() * 60 + timezoneToday.getMinutes();
-                             const todaySchedule = {
-                                 period1: values[1],
-                                 period2: values[2],
-                                 period3: values[3]
-                             };
-                             const isCurrentlyOpen = checkIfOpenFromPeriods(todaySchedule, currentTime);
-                             statusColor = isCurrentlyOpen ? 'var(--cor-sucesso)' : 'var(--cor-erro)';
-                         }
-                         
-                         html += `<div class="flex justify-between items-center">
-                                     <span>${periodsText}</span>
-                                     ${isToday ? `<span class="w-2 h-2 rounded-full ml-2" style="background-color: ${statusColor}"></span>` : ''}
-                                 </div>`;
-                     }
-                    
-                    if (!hasAnyPeriod) {
-                         html += `<div class="flex justify-between items-center">
-                                     <span style="color: var(--cor-texto-secundario)">Fechado</span>
-                                     ${isToday ? '<span class="w-2 h-2 rounded-full ml-2" style="background-color: var(--cor-erro)"></span>' : ''}
-                                 </div>`;
-                     }
-                    
-                    html += `</div></div>`;
+                                ${itemHtml}
+                            </div>
+                        </div>`;
+                    html += block;
                 }
                 
-                debugLog('✅ Processamento concluído. Total de dias processados:', (html.match(/<h3 class="font-semibold/g) || []).length);
+                debugLog('✅ Processamento concluído. Total de dias processados:', (html.match(/<h3 class=\"font-medium/g) || []).length);
                 
                 content.innerHTML = html;
                 
@@ -12011,9 +12096,70 @@
         // Atualiza status/hours a cada minuto com base nos horários da planilha
         setInterval(updateOperatingHours, 60000);
         
+        // Sincronização periódica de todas as abas (Itens, Categorias, Config, Horários, Bairros, Cupons)
+        const AUTO_REFRESH_INTERVAL_MS = 2 * 60 * 1000; // 2 minutos
+        async function loadCSVDataFresh(url) {
+            try {
+                const csvText = await loadCSVTextWithCache(url, 0, { forceRefresh: true });
+                return parseCSV(csvText);
+            } catch (error) {
+                errorLog('Error loading FRESH CSV data from', url, ':', error);
+                throw error;
+            }
+        }
+        async function refreshDynamicData() {
+            try {
+                const [cfg, cats, items, hrs, neigh, coups] = await Promise.all([
+                    loadCSVDataFresh(CONFIG_CSV_URL).catch(() => null),
+                    loadCSVDataFresh(CATEGORIES_CSV_URL).catch(() => null),
+                    loadCSVDataFresh(MENU_CSV_URL).catch(() => null),
+                    loadCSVDataFresh(HOURS_CSV_URL).catch(() => null),
+                    loadCSVDataFresh(NEIGHBORHOODS_CSV_URL).catch(() => null),
+                    loadCSVDataFresh(COUPONS_CSV_URL).catch(() => null)
+                ]);
+
+                if (cfg && Array.isArray(cfg) && cfg.length) {
+                    configData = cfg;
+                    appConfig = processConfigData(configData);
+                    try { applyConfiguration(); } catch (e) { warnLog('Falha ao aplicar config atualizada:', e); }
+                }
+                if (cats && Array.isArray(cats) && cats.length) {
+                    categoriesData = cats;
+                }
+                if (items && Array.isArray(items) && items.length) {
+                    try {
+                        menuData = processMenuData(items, categoriesData || []);
+                        renderCategoryNavigation();
+                        renderMenu();
+                    } catch (e) { warnLog('Falha ao processar/renderizar menu atualizado:', e); }
+                }
+                if (hrs && Array.isArray(hrs)) {
+                    hoursData = hrs;
+                    try { updateOperatingHours(); } catch (e) { /* noop */ }
+                }
+                if (neigh && Array.isArray(neigh)) {
+                    try {
+                        neighborhoodsData = neigh.map(row => ({
+                            bairro: (row.bairro || row.nome_bairro || row.Bairro || row.BAIRRO || '').trim().toLowerCase(),
+                            taxa: parseFloat((row.taxa || row.valor_taxa || row.Taxa || row.TAXA || '0').toString().replace(',', '.')) || 0
+                        })).filter(item => item.bairro);
+                        window.neighborhoodsData = neighborhoodsData;
+                        prepareNeighborhoodsAutocomplete();
+                    } catch (e) { warnLog('Falha ao atualizar bairros:', e); }
+                }
+                if (coups && Array.isArray(coups)) {
+                    couponsData = coups;
+                }
+            } catch (e) {
+                warnLog('Falha no refresh dinâmico:', e);
+            }
+        }
+        setInterval(refreshDynamicData, AUTO_REFRESH_INTERVAL_MS);
+        
         // Atualiza logo na inicialização após DOM pronto
         document.addEventListener('DOMContentLoaded', () => {
             setTimeout(updateOperatingHours, 800);
+            try { refreshDynamicData(); } catch (e) { /* noop */ }
         });
         
         // ===== FUNÇÕES RELÓGIO TIMEZONE =====
