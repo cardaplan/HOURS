@@ -50,7 +50,7 @@
 
 <!--   INSIRA ACIMA AS TAGS DE SEO -->
 
-    <script src="config.js"></script>
+    <script>document.write('<script src="config.js?v=' + Date.now() + '"><\/script>');</script>
     <script>
         // Teste de carregamento do sistema localStorage
         document.addEventListener('DOMContentLoaded', function() {
@@ -2874,8 +2874,8 @@
             return fetch(cacheBustedUrl, fetchOptions);
         }
         
-        // CSV caching utilities (30-minute TTL; stale-if-error)
-        const CSV_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutos
+        // CSV caching utilities (disabled; always fetch fresh)
+        const CSV_CACHE_TTL_MS = 0; // desativado: sempre buscar da rede
         const CSV_CACHE_PREFIX = 'csv_cache_v1::';
         const inFlightCSVRequests = new Map();
         
@@ -2905,7 +2905,8 @@
         }
         
         async function fetchCSVNetwork(url, fetchOptions = {}) {
-            const response = await fetch(url, { cache: 'no-cache', ...fetchOptions });
+            const cacheBustedUrl = addCacheBuster(url);
+            const response = await fetch(cacheBustedUrl, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache', 'Expires': '0' }, ...fetchOptions });
             if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
             return await response.text();
         }
@@ -12094,7 +12095,7 @@
         */
         
         // Atualiza status/hours a cada minuto com base nos horários da planilha
-        setInterval(updateOperatingHours, 60000);
+        setInterval(() => { try { updateOperatingHours(); } catch (_) {} try { updateOpenStatusFromBackend(); } catch (_) {} }, 60000);
         
         // Sincronização periódica de todas as abas (Itens, Categorias, Config, Horários, Bairros, Cupons)
         const AUTO_REFRESH_INTERVAL_MS = 2 * 60 * 1000; // 2 minutos
@@ -12105,6 +12106,30 @@
             } catch (error) {
                 errorLog('Error loading FRESH CSV data from', url, ':', error);
                 throw error;
+            }
+        }
+        
+        // Opcional: integrar Apps Script para status (com fechamentos especiais)
+        async function updateOpenStatusFromBackend() {
+            try {
+                if (typeof APPS_SCRIPT_URL === 'undefined' || !APPS_SCRIPT_URL) return;
+                const tz = globalTimezone || 'America/Sao_Paulo';
+                const url = `${APPS_SCRIPT_URL}?action=status&tz=${encodeURIComponent(tz)}&_=${Date.now()}`;
+                const resp = await fetch(url, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate', 'Pragma': 'no-cache', 'Expires': '0' }});
+                if (!resp.ok) return;
+                const data = await resp.json();
+                const isOpen = !!data.isOpenNow;
+                updateOpenStatusFromCSV(isOpen);
+                const hoursTexts = document.querySelectorAll('[id="hours-text"]');
+                if (hoursTexts.length) {
+                    if (isOpen && data.nextClose) {
+                        hoursTexts.forEach((el) => el.textContent = `até ${data.nextClose}`);
+                    } else if (!isOpen && data.nextOpen) {
+                        hoursTexts.forEach((el) => el.textContent = `Abre às ${data.nextOpen}`);
+                    }
+                }
+            } catch (e) {
+                // silencioso
             }
         }
         async function refreshDynamicData() {
